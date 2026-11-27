@@ -41,9 +41,9 @@ constexpr int daylightOffset_sec = 0;
 constexpr const char *MQTT_SERVER = "example.com";
 constexpr int MQTT_PORT = 8084;
 
-constexpr const char *API_KEY = "EXAMPLE_API_KEY";
+constexpr const char *API_KEY = "";
 constexpr unsigned long MQTT_RECONNECT_INTERVAL = 10000UL;
-constexpr size_t MQTT_BUFFER_SIZE = 40960;
+constexpr size_t MQTT_BUFFER_SIZE = 2048;
 constexpr unsigned long MQTT_KEEP_ALIVE = 300UL;
 
 constexpr const char *root_ca_pem = "-----BEGIN CERTIFICATE-----\n"
@@ -69,8 +69,8 @@ struct AccidentConfig {
   int sensitivity = 2000;
   int rollover_angle = 60;
   unsigned long alert_delay = 30000UL;
-  char emergency_phone[MAX_PHONE_LENGTH] = "+18296741199";
-  bool sms_enabled = true;
+  char emergency_phone[MAX_PHONE_LENGTH] = "";
+  bool sms_enabled = false;
 };
 
 constexpr unsigned long ACCIDENT_COOLDOWN = 60000UL;

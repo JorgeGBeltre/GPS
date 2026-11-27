@@ -4,15 +4,21 @@
 #include <LittleFS.h>
 #include <cstdio>
 #include <cstring>
+#include <user_interface.h>
 
 #include "config.h"
 
 namespace {
 void populateDefaultDeviceKey(char outKey[37]) {
-  const uint32_t chip = ESP.getChipId();
-  std::snprintf(outKey, 37, "%08X-0000-4000-8000-%012llX",
-                chip,
-                static_cast<unsigned long long>(chip) ^ 0x5A5A5A5A5A5AULL);
+  uint8_t rnd[16] = {0};
+  os_get_random(rnd, sizeof(rnd));
+  rnd[6] = static_cast<uint8_t>((rnd[6] & 0x0FU) | 0x40U); // UUID v4
+  rnd[8] = static_cast<uint8_t>((rnd[8] & 0x3FU) | 0x80U); // RFC 4122 variant
+  std::snprintf(
+      outKey, 37,
+      "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+      rnd[0], rnd[1], rnd[2], rnd[3], rnd[4], rnd[5], rnd[6], rnd[7],
+      rnd[8], rnd[9], rnd[10], rnd[11], rnd[12], rnd[13], rnd[14], rnd[15]);
 }
 
 bool hasValidBrokerInConfig(const AccidentConfig &cfg) {
@@ -134,11 +140,14 @@ void LittleFsConfigRepository::load() {
           sizeof(currentConfig.mqtt_pass) - 1);
   currentConfig.mqtt_pass[sizeof(currentConfig.mqtt_pass) - 1] = '\0';
 
+  bool generatedNewDeviceKey = !doc.containsKey("device_key") ||
+                               std::strlen(doc["device_key"] | "") == 0;
   strncpy(currentConfig.device_key, doc["device_key"] | defaultConfig.device_key,
           sizeof(currentConfig.device_key) - 1);
   currentConfig.device_key[sizeof(currentConfig.device_key) - 1] = '\0';
   if (std::strlen(currentConfig.device_key) == 0) {
     populateDefaultDeviceKey(currentConfig.device_key);
+    generatedNewDeviceKey = true;
   }
 
   strncpy(currentConfig.bind_token, doc["bind_token"] | "",
@@ -151,6 +160,10 @@ void LittleFsConfigRepository::load() {
     currentConfig.account_bound = hasValidBrokerInConfig(currentConfig);
   }
 
+  sanitizeAccidentConfigBounds(currentConfig);
+  if (generatedNewDeviceKey) {
+    save();
+  }
   LOG_INFO("Configuracion cargada desde LittleFS");
 }
 
@@ -158,6 +171,7 @@ void LittleFsConfigRepository::save() {
   if (std::strlen(currentConfig.device_key) == 0) {
     populateDefaultDeviceKey(currentConfig.device_key);
   }
+  sanitizeAccidentConfigBounds(currentConfig);
   if (hasValidBrokerInConfig(currentConfig) || std::strlen(currentConfig.bind_token) > 0) {
     currentConfig.account_bound = true;
   }

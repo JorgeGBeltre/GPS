@@ -59,8 +59,8 @@ logic, and hardware that can be swapped without touching the core.
 | **Static GPS Drift Filter & Tow Detection (`GTRDF` / `GTTOW`)** | Pins stationary coordinates within a `30 m` anchor radius (`< 3.0 km/h`) and detects unauthorized parked towing (`> 100 m` displacement) |
 | **MCC/MNC Carrier Auto-APN & Jamming Detection (`GTJDC`)** | Auto-resolves the SIM800L carrier APN from `AT+CIMI` (IMSI MCC/MNC table) when unconfigured (`apn == ""`) and monitors `AT+CSQ` + `AT+CREG?` for cellular RF jamming |
 | **Cellular LBS & Cell ID Positioning (`AT+CREG=2` / `AT+CGREG=2` / `AT+CLBS=1,1` / `AT+CIPGSMLOC=1,1`)** | Extracts 2G GSM serving cell parameters (`mcc`, `mnc`, `lac`, `cell_id`) from `AT+CIMI` and extended `+CREG?` / `+CGREG?` (`=2`), falls back to SIM800L base-station coordinates (`AT+CLBS=1,1` / `AT+CIPGSMLOC=1,1`, `pos_src = "LBS"` / `"LBS_CELL_ID"`, `lbs_fallback = true`) when the NEO-6M GPS lacks a satellite fix, and appends `Ubic(LBS)` + `Celda LBS: <mcc>-<mnc>-<lac>-<cellId>` to emergency SMS alerts, `STATUS` SMS replies, and MQTT `telemetry`/`accidents` JSON payloads |
-| **Family Identity & Dynamic `credential_mode`** | Exposes `device_family = "gps_esp8266"` (`device_code = 3`) and dynamic `credential_mode` (`"apn"` vs `"adopt_only"` with `apn_auto_detected` / `adopt_ready` from the pre-pairing SIM800L probe) on `GET /device` and `POST /ap`, allowing 1-tap account adoption without overwriting stored Wi-Fi/APN |
-| **Account Binding & BearSSL Cryptographic Unlink (`account_bound`)** | Connects with `ClientId == <ChipID>` (rejecting unprovisioned empty or `"EXAMPLE_API_KEY"` credentials), publishes a retained Last Will and Testament (`status/<ChipID>`), auto-selects plain TCP (`:1883`) vs BearSSL TLS (`:8084` / `:8883`) with a bounded `2048`-byte MQTT packet buffer (`MQTT_BUFFER_SIZE = 2048`), preserves credentials across Wi-Fi outages while `account_bound = true`, and wipes `/config.json` into Stage 1 Quick Pairing upon constant-time BearSSL `SHA-256` verification on `devices/<ChipID>/unlink/command` |
+| **Family Identity & Dynamic `credential_mode`** | Exposes `device_family = "gps_esp8266"` (`device_code = 3`) and dynamic `credential_mode` (`"wifi"` vs `"adopt_only"` when Wi-Fi credentials or station connectivity already exist while unbound, redacting `device_key` once `account_bound = true` and HTML-escaping all captive-portal fields) on `GET /`, `GET /device`, and `POST /ap` |
+| **Account Binding & BearSSL Cryptographic Unlink (`account_bound`)** | Connects with `ClientId == <ChipID>` (rejecting unprovisioned empty or `"EXAMPLE_API_KEY"` credentials), publishes a retained Last Will and Testament (`status/<ChipID>`), auto-selects plain TCP (`:1883`) vs BearSSL TLS (`:8084` / `:8883` anchored to `ISRG Root X1` in `PROGMEM` with UTC SNTP sync and `setBufferSizes(2048, 512)`), preserves credentials across Wi-Fi outages while `account_bound = true`, and wipes `/config.json` into Stage 1 Quick Pairing upon constant-time BearSSL `SHA-256` verification on `devices/<ChipID>/unlink/command` |
 | **Offline Alert Ring-Buffer (`+BUFF`)** | Queues up to `8` telemetry/accident messages (`<= 768` B per frame) in `PubSubClientTransport` when Wi-Fi/MQTT is disconnected and flushes them in paced batches (`<= 2` frames per loop tick) upon reconnection |
 | **Zero-Heap Stability & Brownout Hardening** | 16-byte CRC-16 `ESP.rtcUserMemory` boot/reboot diagnostics (`boot_count`, `unexpected_reboots`, `wdt_offences`, `reset_reason`) + 2-stage `Ticker` loop watchdog (`EspSysUtils`), atomic LittleFS `/config.tmp` → `/config.bak` → `/config.json` writes with brownout recovery and `device_key` preservation, `PubSubClientTransport` stuck-`WIFI_CONNECTING` exponential auto-retry (`15 s` → `60 s`), `Sim800lAlertSender` WDT-safe `60 s` health/jamming check + `AT+CFUN=1,1` unresponsive-modem soft-recovery (`300 s` cooldown), and `+20 m` `GTTOW` exit hysteresis (`100 m` set / `< 80 m` clear) |
 | **Cryptographic Utilities (`CryptoUtils`)** | Pure C++ `MD5`, `AES-128-CBC` with PKCS#7 padding, and `Base64` primitives in the Application layer |
@@ -70,7 +70,7 @@ logic, and hardware that can be swapped without touching the core.
 ## Added Functions & Modules
 
 ### 1. Application Layer (`src/application/services/`)
-- `CryptoUtils` ([`CryptoUtils.h`](file:///c:/Users/Jorge/Music/interruptor%20wifi/GPS/src/application/services/CryptoUtils.h), [`CryptoUtils.cpp`](file:///c:/Users/Jorge/Music/interruptor%20wifi/GPS/src/application/services/CryptoUtils.cpp)):
+- `CryptoUtils` ([`CryptoUtils.h`](src/application/services/CryptoUtils.h), [`CryptoUtils.cpp`](src/application/services/CryptoUtils.cpp)):
   - `computeMd5()`
   - `deriveLanKey()`
   - `aes128CbcEncryptPkcs7()`
@@ -81,26 +81,26 @@ logic, and hardware that can be swapped without touching the core.
   - `encryptZeroconfPayload()`
 
 ### 2. Infrastructure & Presentation Layers (`src/infrastructure/`, `src/main.cpp`)
-- `GpioButton` ([`GpioButton.h`](file:///c:/Users/Jorge/Music/interruptor%20wifi/GPS/src/infrastructure/button/GpioButton.h), [`GpioButton.cpp`](file:///c:/Users/Jorge/Music/interruptor%20wifi/GPS/src/infrastructure/button/GpioButton.cpp)):
+- `GpioButton` ([`GpioButton.h`](src/infrastructure/button/GpioButton.h), [`GpioButton.cpp`](src/infrastructure/button/GpioButton.cpp)):
   - `onButtonFallingEdgeIsr()`, `init()`, `update()`, `isPhysicallyPressed()` (`25 ms` periodic sample tick, `50 ms` debounce filter, and immediate `LongPress` emission at `5,000 ms`).
-- `GpioIndicator` ([`GpioIndicator.h`](file:///c:/Users/Jorge/Music/interruptor%20wifi/GPS/src/infrastructure/indicator/GpioIndicator.h)):
+- `GpioIndicator` ([`GpioIndicator.h`](src/infrastructure/indicator/GpioIndicator.h)):
   - `setSledOnline()`, `isSledOnline()`, `show()`, `update()` (`100 ms` non-blocking LED pattern generator with active-low support for the NodeMCU onboard LED).
-- `QuickPairingPortal` ([`QuickPairingPortal.h`](file:///c:/Users/Jorge/Music/interruptor%20wifi/GPS/src/infrastructure/provisioning/QuickPairingPortal.h), [`QuickPairingPortal.cpp`](file:///c:/Users/Jorge/Music/interruptor%20wifi/GPS/src/infrastructure/provisioning/QuickPairingPortal.cpp)):
+- `QuickPairingPortal` ([`QuickPairingPortal.h`](src/infrastructure/provisioning/QuickPairingPortal.h), [`QuickPairingPortal.cpp`](src/infrastructure/provisioning/QuickPairingPortal.cpp)):
   - `setCellularState()` (injects pre-pairing SIM800L `simPresent`, `apnAutoDetected`, and `resolvedApn` snapshot)
   - `runQuickPairing()`
   - `runSoftApPortal()` (serves `device_family = "gps_esp8266"`, `device_code = 3`, `credential_mode`, `adopt_ready`, and `account_bound` on `GET /device` / `POST /ap` with `WiFi.setAutoReconnect(false)`)
   - `runPairingWorkflow()`
-- `LittleFsConfigRepository` ([`LittleFsConfigRepository.cpp`](file:///c:/Users/Jorge/Music/interruptor%20wifi/GPS/src/infrastructure/persistence/LittleFsConfigRepository.cpp)):
-  - Persists `wifi_ssid`, `wifi_pass`, `apn`, `apn_user`, `apn_pass`, `mqtt_server`, `mqtt_port`, `mqtt_user`, `mqtt_pass`, `device_key` (with deterministic hardware-derived default), `bind_token`, `account_bound`, and `sled_online` alongside accident detection thresholds via atomic `/config.tmp` → `/config.bak` → `/config.json` writes, automatic `.bak`/`.tmp` brownout recovery on boot, and `device_key` preservation across `factoryReset()`.
-- `AccidentAlgorithm` & `Mpu6050Detector` ([`AccidentAlgorithm.cpp`](file:///c:/Users/Jorge/Music/interruptor%20wifi/GPS/src/application/AccidentAlgorithm.cpp), [`Mpu6050Detector.cpp`](file:///c:/Users/Jorge/Music/interruptor%20wifi/GPS/src/infrastructure/sensors/Mpu6050Detector.cpp)):
-  - `peak_g`, `harsh_braking`, `harsh_acceleration`, `harsh_cornering`, and `virtual_ignition` evaluation.
-- `TinyGpsPlusProvider` ([`TinyGpsPlusProvider.cpp`](file:///c:/Users/Jorge/Music/interruptor%20wifi/GPS/src/infrastructure/gps/TinyGpsPlusProvider.cpp)):
+- `LittleFsConfigRepository` ([`LittleFsConfigRepository.cpp`](src/infrastructure/persistence/LittleFsConfigRepository.cpp)):
+  - Persists `wifi_ssid`, `wifi_pass`, `apn`, `apn_user`, `apn_pass`, `mqtt_server`, `mqtt_port`, `mqtt_user`, `mqtt_pass`, `device_key` (generated once via ESP8266 hardware CSPRNG `os_get_random` UUIDv4), `bind_token`, `account_bound`, and `sled_online` alongside clamped accident detection thresholds (`sanitizeAccidentConfigBounds`: `sensitivity` `500..16000`, `rollover_angle` `25..85°`, `alert_delay` `0..300000 ms`, `mqtt_port` `1..65535`) via atomic `/config.tmp` → `/config.bak` → `/config.json` writes, automatic `.bak`/`.tmp` brownout recovery on boot, and `device_key` preservation across `factoryReset()`.
+- `AccidentAlgorithm`, `AccidentService` & `Mpu6050Detector` ([`AccidentAlgorithm.cpp`](src/application/AccidentAlgorithm.cpp), [`AccidentService.cpp`](src/application/services/AccidentService.cpp), [`Mpu6050Detector.cpp`](src/infrastructure/sensors/Mpu6050Detector.cpp)):
+  - `peak_g`, `harsh_braking`, `harsh_acceleration`, `harsh_cornering`, and `virtual_ignition` evaluation, periodic `{ChipID}`-scoped GPS/LBS telemetry (`telemetry/<ChipID>/gps` every `GPS_PUBLISH_INTERVAL = 30 s`), immediate `{ChipID}`-scoped crash/rollover/tow/harsh-driving dispatch (`telemetry/<ChipID>/accidents`), and non-blocking `alert_delay` (`BUZZER_PIN`) pre-SMS countdown cancelable via physical short button press (`cancelPendingAlert()`).
+- `TinyGpsPlusProvider` ([`TinyGpsPlusProvider.cpp`](src/infrastructure/gps/TinyGpsPlusProvider.cpp)):
   - Static GPS Drift Filter (`GTRDF`, `30 m` radius when `< 3.0 km/h`) and Parked Tow Detection (`GTTOW`, `>= 100 m` set / `< 80 m` or `>= 8.0 km/h` exit hysteresis).
-- `Sim800lAlertSender` ([`Sim800lAlertSender.cpp`](file:///c:/Users/Jorge/Music/interruptor%20wifi/GPS/src/infrastructure/gsm/Sim800lAlertSender.cpp)):
-  - `autoResolveCarrierApn()` (MCC/MNC IMSI carrier APN lookup), `pollLbsCellInfo()` / `enrichWithLbs()` (GSM Cell ID `mcc`/`mnc`/`lac`/`cellId` via `AT+CREG=2`/`AT+CGREG=2` + base-station coordinate fallback via `AT+CLBS=1,1` and `AT+CIPGSMLOC=1,1`), WDT-safe `60 s` periodic health & `GTJDC` RF jamming monitor (`checkStatus()`), and `recoverUnresponsiveModem()` (`AT+CFUN=1,1` soft-recovery with `300 s` cooldown).
-- `PubSubClientTransport` & `EspSysUtils` ([`PubSubClientTransport.cpp`](file:///c:/Users/Jorge/Music/interruptor%20wifi/GPS/src/infrastructure/mqtt/PubSubClientTransport.cpp), [`EspSysUtils.cpp`](file:///c:/Users/Jorge/Music/interruptor%20wifi/GPS/src/infrastructure/system/EspSysUtils.cpp)):
+- `Sim800lAlertSender` ([`Sim800lAlertSender.cpp`](src/infrastructure/gsm/Sim800lAlertSender.cpp)):
+  - `autoResolveCarrierApn()` (MCC/MNC IMSI carrier APN lookup with printable AT sanitization across `probeAutoApn()` and `begin()`), strict E.164 phone validation (`sanitizePhoneE164`) before `AT+CMGS` in `sendAlert()` and `sendResponse()`, authenticated inbound SMS command processing (`processReceivedSms()` verifying authorized `emergency_phone` or constant-time `authCode` with `SMS_MAX_AUTH_ATTEMPTS = 3` / `300 s` lockout), `pollLbsCellInfo()` / `enrichWithLbs()` (GSM Cell ID `mcc`/`mnc`/`lac`/`cellId` via `AT+CREG=2`/`AT+CGREG=2` + base-station coordinate fallback via `AT+CLBS=1,1` and `AT+CIPGSMLOC=1,1`), WDT-safe `60 s` periodic health & `GTJDC` RF jamming monitor (`checkStatus()`), and `recoverUnresponsiveModem()` (`AT+CFUN=1,1` soft-recovery with `300 s` cooldown).
+- `PubSubClientTransport` & `EspSysUtils` ([`PubSubClientTransport.cpp`](src/infrastructure/mqtt/PubSubClientTransport.cpp), [`EspSysUtils.cpp`](src/infrastructure/system/EspSysUtils.cpp)):
   - `enqueueOffline()` (`<= 768` B heap-safe payload cap) and `flushOfflineQueue()` (`+BUFF` 8-slot offline alert store-and-forward buffer drained `<= 2` frames per tick), periodic `WIFI_CONNECTING` auto-retry (`15 s` → `60 s`), `{ChipID}`-scoped MQTT subscriptions (`event/<ChipID>`, `config/<ChipID>`, `devices/<ChipID>/unlink/command`), retained Last Will and Testament + online birth/heartbeat diagnostics (`status/<ChipID>`, QoS `1`), unprovisioned credential/broker guard (blocking empty, `"example.com"`, or `"EXAMPLE_API_KEY"` logins), bounded `2048`-byte inbound payload validation (`length <= MQTT_BUFFER_SIZE` with `message.reserve(length + 1)`), automatic plain TCP (`:1883`) vs BearSSL TLS selection, constant-time BearSSL `SHA-256` (`br_sha256_context`) `unlink_proof` verification, and 16-byte CRC-16 `ESP.rtcUserMemory` boot/watchdog diagnostics (`initBootAndWatchdog()`, `heartbeat()`, `markGracefulReboot()`).
-- `updateConnectivityIndicator()` in [`main.cpp`](file:///c:/Users/Jorge/Music/interruptor%20wifi/GPS/src/main.cpp).
+- `updateConnectivityIndicator()` in [`main.cpp`](src/main.cpp).
 
 ---
 
@@ -500,21 +500,21 @@ These commands provide detailed information for troubleshooting hardware and con
 ### Accident Detection Settings
 ```cpp
 struct AccidentConfig {
-  int sensitivity = 2000;                  // Impact sensitivity threshold
-  int rollover_angle = 60;                 // Rollover detection angle
-  unsigned long alert_delay = 30000UL;     // Alert delay in milliseconds
-  char emergency_phone[21] = "+18290000000"; // Emergency contact number
-  bool sms_enabled = true;                 // Enable/disable SMS alerts
+  int sensitivity = 2000;                  // Impact sensitivity threshold (clamped 500..16000)
+  int rollover_angle = 60;                 // Rollover detection angle (clamped 25..85)
+  unsigned long alert_delay = 30000UL;     // Alert delay in milliseconds (0..300000, buzzer cancelable)
+  char emergency_phone[21] = "";           // Emergency contact number (empty until provisioned)
+  bool sms_enabled = false;                // Enable/disable SMS alerts (false until provisioned)
   char wifi_ssid[33] = "";
   char wifi_pass[65] = "";
   char apn[48] = "";                       // Empty default enables SIM800L carrier auto-APN
   char apn_user[33] = "";
   char apn_pass[33] = "";
   char mqtt_server[65] = "example.com";
-  int mqtt_port = 8084;                    // Auto-selects plain TCP on 1883 vs BearSSL TLS
+  int mqtt_port = 8084;                    // Auto-selects plain TCP on 1883 vs BearSSL TLS (ISRG Root X1)
   char mqtt_user[65] = "";                 // Must be provisioned (empty or "EXAMPLE_API_KEY" is rejected)
   char mqtt_pass[65] = "";
-  char device_key[37] = "";
+  char device_key[37] = "";                // CSPRNG UUIDv4 generated once via os_get_random
   char bind_token[65] = "";
   bool sled_online = true;
   bool account_bound = false;              // Distinguishes temporary Wi-Fi loss from account unlink
@@ -537,8 +537,8 @@ constexpr unsigned long MQTT_KEEP_ALIVE = 120UL;
 
 | Topic | Direction | Purpose |
 |-------|-----------|---------|
-| `telemetry` / `telemetry/<ChipID>` | Outgoing | GPS location data |
-| `events` / `events/<ChipID>` | Outgoing | System events and accident alerts |
+| `telemetry/<ChipID>/gps` | Outgoing | Periodic (`30 s`) and on-demand (`location`) GPS + LBS location telemetry |
+| `telemetry/<ChipID>/accidents` | Outgoing | Scoped crash, rollover, parked tow (`GTTOW`), and harsh driving (`GTHBM`) alerts |
 | `event/<ChipID>` | Incoming | Cloud envelope and device control commands |
 | `commands/<ChipID>` | Incoming | Device control commands |
 | `ota/<ChipID>` | Incoming | Firmware update commands |

@@ -12,6 +12,36 @@ namespace {
 bool s_simPresent = false;
 bool s_apnAutoDetected = false;
 String s_resolvedApn;
+
+String htmlEscape(const char *raw) {
+  String out;
+  if (!raw)
+    return out;
+  out.reserve(std::strlen(raw) + 8);
+  for (size_t i = 0; raw[i] != '\0'; ++i) {
+    switch (raw[i]) {
+    case '&':
+      out += F("&amp;");
+      break;
+    case '<':
+      out += F("&lt;");
+      break;
+    case '>':
+      out += F("&gt;");
+      break;
+    case '"':
+      out += F("&quot;");
+      break;
+    case '\'':
+      out += F("&#39;");
+      break;
+    default:
+      out += raw[i];
+      break;
+    }
+  }
+  return out;
+}
 } // namespace
 
 void QuickPairingPortal::setCellularState(bool simPresent, bool apnAutoDetected,
@@ -120,19 +150,20 @@ bool QuickPairingPortal::runSoftApPortal(const String &chipId,
                     "</head><body><h2>VESIS GPS Config</h2>"
                     "<form method='POST' action='/save'>");
     html += F("<label>WiFi SSID</label><input name='ssid' value='");
-    html += String(cfg.wifi_ssid);
+    html += htmlEscape(cfg.wifi_ssid);
     html += F("'><label>Clave WiFi</label><input name='pass' type='password'>"
               "<label>APN Celular (SIM800L)</label><input name='apn' value='");
-    html += (std::strlen(cfg.apn) > 0) ? String(cfg.apn) : s_resolvedApn;
+    html += (std::strlen(cfg.apn) > 0) ? htmlEscape(cfg.apn)
+                                       : htmlEscape(s_resolvedApn.c_str());
     html += F("'><label>Broker MQTT</label><input name='mqtt_server' value='");
-    html += String(cfg.mqtt_server);
+    html += htmlEscape(cfg.mqtt_server);
     html += F("'><label>Puerto MQTT</label><input name='mqtt_port' type='number' value='");
     html += String(cfg.mqtt_port);
     html += F("'><label>Usuario / API Key MQTT</label><input name='mqtt_user' value='");
-    html += String(cfg.mqtt_user);
+    html += htmlEscape(cfg.mqtt_user);
     html += F("'><label>Password MQTT</label><input name='mqtt_pass' type='password'>"
               "<label>Telefono de Emergencia</label><input name='phone' value='");
-    html += String(cfg.emergency_phone);
+    html += htmlEscape(cfg.emergency_phone);
     html += F("'><label>SMS de Emergencia</label><select name='sms_enabled'>");
     html += cfg.sms_enabled ? F("<option value='1' selected>Habilitado</option><option value='0'>Deshabilitado</option>")
                             : F("<option value='1'>Habilitado</option><option value='0' selected>Deshabilitado</option>");
@@ -150,11 +181,8 @@ bool QuickPairingPortal::runSoftApPortal(const String &chipId,
   auto sendDeviceInfo = [&]() {
     const auto &cfg = configRepo.config();
     const bool wifiConn = (WiFi.status() == WL_CONNECTED);
-    const bool hasApn = std::strlen(cfg.apn) > 0 || s_apnAutoDetected;
-    const char *credMode =
-        (!cfg.account_bound && (s_apnAutoDetected || hasApn || wifiConn))
-            ? "adopt_only"
-            : (!hasApn ? "apn" : "adopt_only");
+    const bool hasWifi = wifiConn || (std::strlen(cfg.wifi_ssid) > 0);
+    const char *credMode = (!cfg.account_bound && hasWifi) ? "adopt_only" : "wifi";
     const bool adoptReady = (std::strcmp(credMode, "adopt_only") == 0);
     const String effectiveApn =
         (std::strlen(cfg.apn) > 0) ? String(cfg.apn) : s_resolvedApn;
@@ -163,8 +191,10 @@ bool QuickPairingPortal::runSoftApPortal(const String &chipId,
     doc["deviceid"]              = chipId;
     doc["device_id"]             = chipId;
     doc["chipid"]                = chipId;
-    doc["apikey"]                = cfg.device_key;
-    doc["device_key"]            = cfg.device_key;
+    if (!cfg.account_bound) {
+      doc["apikey"]              = cfg.device_key;
+      doc["device_key"]          = cfg.device_key;
+    }
     doc["ap"]                    = apSsid;
     doc["device_family"]         = "gps_esp8266";
     doc["device_code"]           = 3;
@@ -172,8 +202,8 @@ bool QuickPairingPortal::runSoftApPortal(const String &chipId,
     doc["model"]                 = "VESIS-GPS-ESP8266";
     doc["version"]               = FIRMWARE_VERSION;
     doc["credential_mode"]       = credMode;
-    doc["requires_wifi"]         = false;
-    doc["requires_apn"]          = (std::strcmp(credMode, "apn") == 0);
+    doc["requires_wifi"]         = !hasWifi;
+    doc["requires_apn"]          = false;
     doc["supports_wifi"]         = true;
     doc["supports_apn"]          = true;
     doc["sim_present"]           = s_simPresent;
@@ -181,7 +211,6 @@ bool QuickPairingPortal::runSoftApPortal(const String &chipId,
     doc["cellular_connected"]    = s_apnAutoDetected;
     doc["adopt_ready"]           = adoptReady;
     doc["apn"]                   = effectiveApn;
-    doc["emergency_phone"]       = cfg.emergency_phone;
     doc["account_bound"]         = cfg.account_bound;
     doc["has_wifi_credentials"]  = (std::strlen(cfg.wifi_ssid) > 0);
     doc["accept"]                = "post";
@@ -211,11 +240,11 @@ bool QuickPairingPortal::runSoftApPortal(const String &chipId,
         payload.containsKey("bind_token") || payload.containsKey("token");
     const bool canAdopt =
         hasBrokerBundle &&
-        (s_apnAutoDetected || std::strlen(cfg.apn) > 0 || std::strlen(cfg.wifi_ssid) > 0);
+        (std::strlen(cfg.wifi_ssid) > 0 || WiFi.status() == WL_CONNECTED);
 
-    if (std::strlen(nextSsid) == 0 && std::strlen(nextApn) == 0 && !canAdopt) {
+    if (std::strlen(nextSsid) == 0 && !canAdopt) {
       server.sendHeader("Connection", "close");
-      server.send(400, "application/json", "{\"error\":400,\"msg\":\"missing credentials\"}");
+      server.send(400, "application/json", "{\"error\":400,\"msg\":\"missing wifi credentials\"}");
       return;
     }
 
@@ -308,6 +337,7 @@ bool QuickPairingPortal::runSoftApPortal(const String &chipId,
     if (payload.containsKey("alert_delay")) {
       cfg.alert_delay = payload["alert_delay"].as<unsigned long>();
     }
+    sanitizeAccidentConfigBounds(cfg);
     configRepo.save();
     server.sendHeader("Connection", "close");
     server.send(200, "application/json", "{\"error\":0}");
@@ -370,6 +400,7 @@ bool QuickPairingPortal::runSoftApPortal(const String &chipId,
     if (server.hasArg("alert_delay") && server.arg("alert_delay").length() > 0) {
       cfg.alert_delay = (unsigned long)server.arg("alert_delay").toInt();
     }
+    sanitizeAccidentConfigBounds(cfg);
     configRepo.save();
     server.sendHeader("Connection", "close");
     server.send(200, "text/html",

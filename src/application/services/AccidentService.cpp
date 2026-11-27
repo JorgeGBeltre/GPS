@@ -7,27 +7,58 @@
 
 AccidentService::AccidentService(IAccidentDetector &detector, IGpsProvider &gps,
                                  IGsmAlertSender &gsm, IMqttTransport &mqtt,
-                                 IClock &clock, const DeviceInfo &device)
+                                 IClock &clock, IConfigRepository &config,
+                                 const DeviceInfo &device)
     : m_detector(detector), m_gps(gps), m_gsm(gsm), m_mqtt(mqtt),
-      m_clock(clock), m_device(device) {}
+      m_clock(clock), m_config(config), m_device(device) {}
 
-void AccidentService::process() {
-  AccidentEvent event;
-
-  if (!m_detector.check(event, m_gps.currentSpeedKmph()))
-    return;
-
-  const String ts = m_clock.getISOTimestamp();
-  Serial.println(">> ¡ALERTA LANZADA AL SISTEMA!");
-
-  // Read the current fix so the alert carries a real location (with cellular LBS fallback).
+void AccidentService::publishLocationNow() {
   GpsLocation location;
   m_gps.readData(location);
   m_gsm.enrichWithLbs(location);
-  event.tow_detected = location.towDetected;
+  const String ts = m_clock.getISOTimestamp();
 
-  m_gsm.sendAlert(event, location, ts, m_device.chipId);
+  StaticJsonDocument<576> doc;
+  doc["type"] = "gps_telemetry";
+  doc["id"] = m_device.chipId;
+  doc["pos_src"] = location.isValid
+                       ? (location.isLbsFallback ? "LBS" : "GPS")
+                       : (location.lbsValid ? "LBS_CELL_ID" : "NONE");
+  doc["lbs_fallback"] = location.isLbsFallback;
+  doc["drift_filtered"] = location.driftFiltered;
+  doc["tow"] = location.towDetected;
+  doc["jamming"] = m_gsm.isJammingDetected();
+  if (location.isValid) {
+    doc["lat"] = location.latitude;
+    doc["lon"] = location.longitude;
+    doc["alt"] = location.altitude;
+    doc["speed_kmh"] = location.speed;
+    doc["course"] = location.course;
+    doc["hdop"] = location.hdop;
+    doc["sats"] = location.satellites;
+  }
+  if (location.lbsValid) {
+    doc["mcc"] = location.mcc;
+    doc["mnc"] = location.mnc;
+    doc["lac"] = location.lac;
+    doc["cell_id"] = location.cellId;
+    if (location.lbsAccuracyM > 0) {
+      doc["lbs_acc_m"] = location.lbsAccuracyM;
+    }
+  }
+  doc["timestamp"] = ts;
 
+  char topicBuf[48];
+  snprintf(topicBuf, sizeof(topicBuf), "telemetry/%s/gps",
+           m_device.chipId.c_str());
+  char payloadBuf[576];
+  serializeJson(doc, payloadBuf);
+  m_mqtt.publish(topicBuf, payloadBuf);
+}
+
+void AccidentService::dispatchAccidentTelemetry(const AccidentEvent &event,
+                                                const GpsLocation &location,
+                                                const String &ts) {
   StaticJsonDocument<640> doc;
   doc["type"] = "accident";
   doc["impact"] = event.impact_detected;
@@ -65,7 +96,89 @@ void AccidentService::process() {
   doc["id"] = m_device.chipId;
   doc["timestamp"] = ts;
 
+  char topicBuf[56];
+  snprintf(topicBuf, sizeof(topicBuf), "telemetry/%s/accidents",
+           m_device.chipId.c_str());
   char buffer[640];
   serializeJson(doc, buffer);
-  m_mqtt.publish("telemetry/accidents", buffer);
+  m_mqtt.publish(topicBuf, buffer);
+}
+
+void AccidentService::scheduleOrSendSmsAlert(const AccidentEvent &event,
+                                             const GpsLocation &location,
+                                             const String &ts) {
+  const unsigned long delayMs = m_config.config().alert_delay;
+  if (delayMs == 0) {
+    m_gsm.sendAlert(event, location, ts, m_device.chipId);
+    return;
+  }
+  pendingSmsAlert_ = true;
+  pendingAlertStartMs_ = millis();
+  lastBuzzerToggleMs_ = pendingAlertStartMs_;
+  buzzerState_ = true;
+  digitalWrite(BUZZER_PIN, HIGH);
+  pendingEvent_ = event;
+  pendingLocation_ = location;
+  pendingTimestamp_ = ts;
+  LOG_WARN("Cuenta regresiva pre-SMS iniciada (pulsacion corta cancela)");
+}
+
+void AccidentService::cancelPendingAlert() {
+  if (!pendingSmsAlert_)
+    return;
+  pendingSmsAlert_ = false;
+  buzzerState_ = false;
+  digitalWrite(BUZZER_PIN, LOW);
+  LOG_INFO("Alerta SMS cancelada localmente por el conductor");
+}
+
+void AccidentService::tickPendingSmsAlert() {
+  if (!pendingSmsAlert_)
+    return;
+  const unsigned long now = millis();
+  if (now - lastBuzzerToggleMs_ >= 250UL) {
+    lastBuzzerToggleMs_ = now;
+    buzzerState_ = !buzzerState_;
+    digitalWrite(BUZZER_PIN, buzzerState_ ? HIGH : LOW);
+  }
+  if (now - pendingAlertStartMs_ >= m_config.config().alert_delay) {
+    pendingSmsAlert_ = false;
+    buzzerState_ = false;
+    digitalWrite(BUZZER_PIN, LOW);
+    m_gsm.sendAlert(pendingEvent_, pendingLocation_, pendingTimestamp_,
+                    m_device.chipId);
+  }
+}
+
+void AccidentService::process() {
+  tickPendingSmsAlert();
+
+  const unsigned long now = millis();
+  GpsLocation currentLoc;
+  m_gps.readData(currentLoc);
+
+  // Detect fresh GTTOW transition even when vehicle is not crashing
+  const bool freshTow = currentLoc.towDetected && !prevTowLatched_;
+  prevTowLatched_ = currentLoc.towDetected;
+
+  if (lastGpsPublishMs_ == 0 || (now - lastGpsPublishMs_ >= GPS_PUBLISH_INTERVAL)) {
+    lastGpsPublishMs_ = now;
+    publishLocationNow();
+  }
+
+  AccidentEvent event;
+  const bool imuTriggered = m_detector.check(event, m_gps.currentSpeedKmph());
+  if (!imuTriggered && !freshTow) {
+    return;
+  }
+
+  const String ts = m_clock.getISOTimestamp();
+  m_gsm.enrichWithLbs(currentLoc);
+  event.tow_detected = currentLoc.towDetected || freshTow;
+
+  dispatchAccidentTelemetry(event, currentLoc, ts);
+
+  if (event.impact_detected || event.rollover_detected || freshTow) {
+    scheduleOrSendSmsAlert(event, currentLoc, ts);
+  }
 }

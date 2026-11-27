@@ -2,6 +2,6 @@
   "sensitivity": 2000,
   "rollover_angle": 60,
   "alert_delay": 30000,
-  "sms_enabled": true,
-  "emergency_phone": "+18296741199"
+  "sms_enabled": false,
+  "emergency_phone": ""
 }

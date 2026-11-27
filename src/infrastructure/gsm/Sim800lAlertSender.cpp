@@ -93,6 +93,68 @@ void extractDigitsMccMnc(const String &raw, int &outMcc, int &outMnc) {
     }
   }
 }
+String sanitizeApnPrintable(const String &raw) {
+  String out;
+  out.reserve(raw.length());
+  for (unsigned int i = 0; i < raw.length() && out.length() < 47; ++i) {
+    unsigned char c = static_cast<unsigned char>(raw[i]);
+    if (c >= 0x20 && c != 0x7F && c != '"' && c != '\\') {
+      out += static_cast<char>(c);
+    }
+  }
+  return out;
+}
+
+String sanitizePhoneE164(const String &raw) {
+  String digits;
+  digits.reserve(16);
+  bool hasLeadingPlus = false;
+  for (unsigned int i = 0; i < raw.length(); ++i) {
+    char c = raw[i];
+    if (c == '+' && digits.length() == 0 && !hasLeadingPlus) {
+      hasLeadingPlus = true;
+    } else if (c >= '0' && c <= '9') {
+      if (digits.length() < 15) {
+        digits += c;
+      }
+    } else if (c == ' ' || c == '-' || c == '(' || c == ')') {
+      continue;
+    } else {
+      // Reject embedded quotes, CR/LF, semicolons, or AT metacharacters
+      return String();
+    }
+  }
+  if (digits.length() < 7) {
+    return String();
+  }
+  return (hasLeadingPlus ? String("+") : String("+")) + digits;
+}
+
+bool phonesMatchAuthorized(const String &senderE164, const String &ownerE164) {
+  if (senderE164.length() < 8 || ownerE164.length() < 8) {
+    return false;
+  }
+  if (senderE164 == ownerE164) {
+    return true;
+  }
+  if (senderE164.length() >= 11 && ownerE164.length() >= 11) {
+    String sTail = senderE164.substring(senderE164.length() - 10);
+    String oTail = ownerE164.substring(ownerE164.length() - 10);
+    return sTail == oTail;
+  }
+  return false;
+}
+
+bool constantTimeEquals(const String &a, const String &b) {
+  if (a.length() == 0 || a.length() != b.length()) {
+    return false;
+  }
+  uint8_t diff = 0;
+  for (unsigned int i = 0; i < a.length(); ++i) {
+    diff |= static_cast<uint8_t>(a[i] ^ b[i]);
+  }
+  return diff == 0;
+}
 } // namespace
 
 Sim800lAlertSender::Sim800lAlertSender(uint8_t rxPin, uint8_t txPin,
@@ -179,7 +241,7 @@ void Sim800lAlertSender::probeAutoApn() {
     return;
   }
   sendATCommand("ATE0", "OK", 400);
-  String detected = autoResolveCarrierApn();
+  String detected = sanitizeApnPrintable(autoResolveCarrierApn());
   if (detected.length() > 0) {
     String cgdcont = String("AT+CGDCONT=1,\"IP\",\"") + detected + "\"";
     sendATCommand(cgdcont, "OK", 600);
@@ -207,8 +269,11 @@ void Sim800lAlertSender::begin(const String &initialAuthCode) {
     resolvedApn_ = autoResolveCarrierApn();
   }
   if (resolvedApn_.length() > 0) {
-    String cgdcont = String("AT+CGDCONT=1,\"IP\",\"") + resolvedApn_ + "\"";
-    sendATCommand(cgdcont, "OK", 2000);
+    String safeApn = sanitizeApnPrintable(resolvedApn_);
+    if (safeApn.length() > 0) {
+      String cgdcont = String("AT+CGDCONT=1,\"IP\",\"") + safeApn + "\"";
+      sendATCommand(cgdcont, "OK", 2000);
+    }
   }
   pollLbsCellInfo(false);
   LOG_INFO("Módulo GSM inicializado para recibir SMS");
@@ -353,14 +418,50 @@ void Sim800lAlertSender::processReceivedSms() {
       mensaje.trim();
 
       if (mensaje.length() > 0) {
-        Serial.println("\n=== SMS RECIBIDO ===");
-        Serial.println("De: " + currentNumber);
-        Serial.println("Fecha: " + currentDate);
-        Serial.println("Mensaje: " + mensaje);
-        Serial.println("====================\n");
+        const unsigned long nowMs = millis();
+        if (smsAuthFailCount >= SMS_MAX_AUTH_ATTEMPTS) {
+          if (nowMs - smsLockoutStart < SMS_LOCKOUT_TIME) {
+            LOG_WARN("SMS ignorado: bloqueo temporal por intentos fallidos");
+            smsBuffer = "";
+            enSMS = false;
+            currentNumber = "";
+            currentDate = "";
+            return;
+          }
+          smsAuthFailCount = 0;
+        }
 
-        if (commandCallback) {
-          commandCallback(currentNumber, mensaje);
+        const String senderE164 = sanitizePhoneE164(currentNumber);
+        const String ownerE164 =
+            sanitizePhoneE164(String(m_config.config().emergency_phone));
+        String normalizedCmd = mensaje;
+        String providedCode;
+        int spaceIdx = mensaje.indexOf(' ');
+        if (spaceIdx > 0) {
+          normalizedCmd = mensaje.substring(0, spaceIdx);
+          providedCode = mensaje.substring(spaceIdx + 1);
+          providedCode.trim();
+        }
+        normalizedCmd.trim();
+        normalizedCmd.toUpperCase();
+
+        const bool authorizedByOwner =
+            phonesMatchAuthorized(senderE164, ownerE164);
+        const bool authorizedByPin =
+            providedCode.length() > 0 &&
+            constantTimeEquals(providedCode, currentAuthCode);
+
+        if (senderE164.length() >= 8 && (authorizedByOwner || authorizedByPin)) {
+          smsAuthFailCount = 0;
+          if (commandCallback) {
+            commandCallback(senderE164, normalizedCmd);
+          }
+        } else {
+          smsAuthFailCount++;
+          if (smsAuthFailCount >= SMS_MAX_AUTH_ATTEMPTS) {
+            smsLockoutStart = nowMs;
+          }
+          LOG_WARN("SMS rechazado: remitente o codigo no autorizado");
         }
       }
 
@@ -384,15 +485,19 @@ void Sim800lAlertSender::processReceivedSms() {
 
 void Sim800lAlertSender::sendResponse(const String &numero,
                                       const String &mensaje) {
+  const String safePhone = sanitizePhoneE164(numero);
+  if (safePhone.length() < 8) {
+    LOG_WARN("Numero destino SMS invalido, abortando respuesta");
+    return;
+  }
   if (!isResponsive()) {
     LOG_ERROR("No se puede enviar SMS, módulo GSM no responde");
     return;
   }
-  Serial.println("Enviando respuesta SMS a: " + numero);
   sendATCommand("AT+CMGF=1", "OK", 3000);
   sendATCommand("AT+CSCS=\"GSM\"", "OK", 3000);
 
-  String cmd = "AT+CMGS=\"" + numero + "\"";
+  String cmd = "AT+CMGS=\"" + safePhone + "\"";
   sim800.println(cmd);
   delay(3000);
 
@@ -560,18 +665,16 @@ void Sim800lAlertSender::sendAlert(const AccidentEvent &accident,
 
   sms_data += "Hora: " + timestamp + "\r\nID: " + chipId;
 
+  const String phoneNumber = sanitizePhoneE164(String(cfg.emergency_phone));
+  if (phoneNumber.length() < 8) {
+    LOG_WARN("emergency_phone invalido; omitiendo envio AT+CMGS");
+    return;
+  }
+
   if (!sendATCommand("AT+CMGF=1", "OK", 5000))
     return;
   if (!sendATCommand("AT+CSCS=\"GSM\"", "OK", 3000))
     return;
-
-  String phoneNumber = cfg.emergency_phone;
-  phoneNumber.replace(" ", "");
-  phoneNumber.replace("-", "");
-  phoneNumber.replace("(", "");
-  phoneNumber.replace(")", "");
-  if (!phoneNumber.startsWith("+"))
-    phoneNumber = "+" + phoneNumber;
 
   String cmd = "AT+CMGS=\"" + phoneNumber + "\"";
   sim800.println(cmd);

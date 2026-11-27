@@ -7,6 +7,7 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <ESP8266WiFi.h>
+#include <user_interface.h>
 
 #include "config.h"
 #include "domain/entities/DeviceInfo.h"
@@ -39,7 +40,7 @@ DeviceInfo device;
 
 // ── Application services (depend only on Domain interfaces) ───────
 AccidentService accidentService(accidentDetector, gpsProvider, gsmSender,
-                                mqttTransport, espClock, device);
+                                mqttTransport, espClock, configRepo, device);
 
 // ── Presentation callbacks ───────────────────────────────────────
 void onSmsReceived(const String &numero, const String &comando) {
@@ -62,11 +63,31 @@ void onSmsReceived(const String &numero, const String &comando) {
 }
 
 void onMqttEvent(const String &message) {
-  Serial.println("Evento MQTT recibido: " + message);
+  String cmd = message;
+  cmd.trim();
+  if (cmd.equalsIgnoreCase("reset")) {
+    EspSysUtils::markGracefulReboot();
+    ESP.restart();
+  } else if (cmd.equalsIgnoreCase("location")) {
+    accidentService.publishLocationNow();
+  } else if (cmd.equalsIgnoreCase("get_config")) {
+    const auto &cfg = configRepo.config();
+    StaticJsonDocument<256> out;
+    out["sensitivity"] = cfg.sensitivity;
+    out["rollover_angle"] = cfg.rollover_angle;
+    out["alert_delay"] = cfg.alert_delay;
+    out["sms_enabled"] = cfg.sms_enabled;
+    out["sled_online"] = cfg.sled_online;
+    char topicBuf[48];
+    snprintf(topicBuf, sizeof(topicBuf), "config/%s/state",
+             device.chipId.c_str());
+    char payloadBuf[256];
+    serializeJson(out, payloadBuf);
+    mqttTransport.publish(topicBuf, payloadBuf);
+  }
 }
 
 void onMqttConfig(const String &message) {
-  Serial.println("Configuracion MQTT push: " + message);
   StaticJsonDocument<512> doc;
   if (deserializeJson(doc, message)) {
     return;
@@ -93,6 +114,7 @@ void onMqttConfig(const String &message) {
     strncpy(cfg.apn, doc["apn"] | "", sizeof(cfg.apn) - 1);
     cfg.apn[sizeof(cfg.apn) - 1] = '\0';
   }
+  sanitizeAccidentConfigBounds(cfg);
   configRepo.save();
 }
 
@@ -132,6 +154,8 @@ void setup() {
 
   configRepo.begin();
   pairingButton.init();
+  pinMode(BUZZER_PIN, OUTPUT);
+  digitalWrite(BUZZER_PIN, LOW);
 
   const auto &cfg = configRepo.config();
   statusLed.setSledOnline(cfg.sled_online);
@@ -139,8 +163,8 @@ void setup() {
   if (strlen(cfg.wifi_ssid) > 0) {
     WiFi.mode(WIFI_STA);
     WiFi.begin(cfg.wifi_ssid, cfg.wifi_pass);
-  } else if (!cfg.account_bound) {
-    Serial.println("[BOOT] Sin credenciales en LittleFS -> Sondeando APN automatico y lanzando Quick Pairing...");
+  } else {
+    Serial.println("[BOOT] Sin credenciales WiFi en LittleFS -> Sondeando APN automatico y lanzando Quick Pairing...");
     gsmSender.probeAutoApn();
     gps::infra::QuickPairingPortal::setCellularState(
         gsmSender.isSimPresent(), gsmSender.isApnAutoDetected(),
@@ -152,7 +176,12 @@ void setup() {
   accidentDetector.begin();
   gpsProvider.begin();
 
-  String authCode = String(ESP.getChipId() ^ (millis() & 0xFFFF));
+  uint32_t smsPinRaw = 0;
+  os_get_random(reinterpret_cast<uint8_t *>(&smsPinRaw), sizeof(smsPinRaw));
+  char authPinBuf[8];
+  snprintf(authPinBuf, sizeof(authPinBuf), "%06lu",
+           static_cast<unsigned long>(smsPinRaw % 1000000UL));
+  String authCode = String(authPinBuf);
   gsmSender.begin(authCode);
   gsmSender.setCommandCallback(onSmsReceived);
 
@@ -169,7 +198,10 @@ void setup() {
 
 void loop() {
   auto btnEv = pairingButton.update();
-  if (btnEv == gps::infra::ButtonEvent::LongPress) {
+  if (btnEv == gps::infra::ButtonEvent::ShortPress &&
+      accidentService.hasPendingAlert()) {
+    accidentService.cancelPendingAlert();
+  } else if (btnEv == gps::infra::ButtonEvent::LongPress) {
     Serial.println(
         "[BTN] Pulsacion larga (5.0s) detectada -> Iniciando Quick Pairing...");
     gps::infra::QuickPairingPortal::setCellularState(

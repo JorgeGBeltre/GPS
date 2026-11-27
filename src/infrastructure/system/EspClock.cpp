@@ -5,7 +5,9 @@
 #include "config.h"
 
 bool EspClock::configureNtp() {
-  configTime(gmtOffset_sec, daylightOffset_sec, ntpServer1, ntpServer2);
+  // Sincronizar siempre en UTC puro (offset 0) para que gmtime_r y BearSSL X509List
+  // validen correctamente certificados TLS.
+  configTime(0, 0, ntpServer1, ntpServer2);
   time_t now = time(nullptr);
   unsigned long timeout = millis();
   while (now < 1000000000 && (millis() - timeout < 5000)) {

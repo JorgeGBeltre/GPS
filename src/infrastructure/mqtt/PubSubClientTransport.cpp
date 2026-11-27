@@ -4,6 +4,7 @@
 #include <bearssl/bearssl_hash.h>
 #include <cstdio>
 #include <cstring>
+#include <time.h>
 
 #include "config.h"
 #include "infrastructure/system/EspSysUtils.h"
@@ -129,6 +130,9 @@ void PubSubClientTransport::begin(const String &chipId) {
   if (port == 1883) {
     mqtt_client.setClient(plainClient);
   } else {
+    if (time(nullptr) < 1000000000) {
+      configTime(0, 0, ntpServer1, ntpServer2);
+    }
     mqtt_client.setClient(wifiClient);
   }
   mqtt_client.setServer(broker, port);
@@ -137,6 +141,7 @@ void PubSubClientTransport::begin(const String &chipId) {
   mqtt_client.setKeepAlive(MQTT_KEEP_ALIVE);
 
   static BearSSL::X509List caCert(root_ca_pem);
+  wifiClient.setBufferSizes(2048, 512);
   wifiClient.setTrustAnchors(&caCert);
 }
 
@@ -219,6 +224,9 @@ bool PubSubClientTransport::connectMQTT() {
   if (port == 1883) {
     mqtt_client.setClient(plainClient);
   } else {
+    if (time(nullptr) < 1000000000) {
+      configTime(0, 0, ntpServer1, ntpServer2);
+    }
     mqtt_client.setClient(wifiClient);
   }
   mqtt_client.setServer(broker, port);

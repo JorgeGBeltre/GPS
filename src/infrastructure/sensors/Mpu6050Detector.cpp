@@ -59,13 +59,19 @@ bool Mpu6050Detector::check(AccidentEvent &outAccident,
     Serial.printf("Rollover detectado! roll=%.1f pitch=%.1f\n",
                   sample.roll_angle, sample.pitch_angle);
 
-  if (outAccident.impact_detected || outAccident.rollover_detected) {
+  const bool criticalCrash =
+      outAccident.impact_detected || outAccident.rollover_detected;
+  const bool harshDriving = outAccident.harsh_braking ||
+                            outAccident.harsh_acceleration ||
+                            outAccident.harsh_cornering;
+
+  if (criticalCrash || harshDriving) {
     if (millis() - lastAccidentEvent > ACCIDENT_COOLDOWN) {
       lastAccidentEvent = millis();
       outAccident.detection_time = millis();
       return true;
     } else {
-      LOG_WARN("Accidente detectado dentro del cooldown, ignorando");
+      LOG_WARN("Evento dinamico dentro del cooldown, ignorando");
     }
   }
   return false;
