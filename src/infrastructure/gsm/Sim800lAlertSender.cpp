@@ -398,23 +398,33 @@ void Sim800lAlertSender::processReceivedSms() {
     }
 
     smsBuffer += c;
-
-    if (smsBuffer.indexOf("+CMT:") >= 0 && !enSMS) {
-      enSMS = true;
-      int inicioNum = smsBuffer.indexOf("\"", smsBuffer.indexOf("+CMT:")) + 1;
-      int finNum = smsBuffer.indexOf("\"", inicioNum);
-      if (inicioNum > 0 && finNum > inicioNum)
-        currentNumber = smsBuffer.substring(inicioNum, finNum);
-
-      int inicioFecha = smsBuffer.indexOf("\"", finNum + 1) + 1;
-      int finFecha = smsBuffer.indexOf("\"", inicioFecha);
-      if (inicioFecha > 0 && finFecha > inicioFecha)
-        currentDate = smsBuffer.substring(inicioFecha, finFecha);
+    if (smsBuffer.length() > 512) {
+      smsBuffer.remove(0, smsBuffer.length() - 256);
     }
 
-    if (enSMS && smsBuffer.indexOf("\r\n\r\n") >= 0) {
-      int inicioMensaje = smsBuffer.indexOf("\r\n\r\n") + 4;
-      String mensaje = smsBuffer.substring(inicioMensaje);
+    int cmtIdx = smsBuffer.indexOf("+CMT:");
+    int headerEnd = (cmtIdx >= 0) ? smsBuffer.indexOf('\n', cmtIdx) : -1;
+    if (cmtIdx >= 0 && headerEnd > cmtIdx && !enSMS) {
+      enSMS = true;
+      String headerLine = smsBuffer.substring(cmtIdx, headerEnd);
+      int inicioNum = headerLine.indexOf('"') + 1;
+      int finNum = (inicioNum > 0) ? headerLine.indexOf('"', inicioNum) : -1;
+      if (inicioNum > 0 && finNum > inicioNum) {
+        currentNumber = headerLine.substring(inicioNum, finNum);
+      }
+
+      int q3 = (finNum > 0) ? headerLine.indexOf('"', finNum + 1) : -1;
+      int q4 = (q3 >= 0) ? headerLine.indexOf('"', q3 + 1) : -1;
+      int inicioFecha = (q4 >= 0) ? headerLine.indexOf('"', q4 + 1) + 1 : -1;
+      int finFecha = (inicioFecha > 0) ? headerLine.indexOf('"', inicioFecha) : -1;
+      if (inicioFecha > 0 && finFecha > inicioFecha) {
+        currentDate = headerLine.substring(inicioFecha, finFecha);
+      }
+    }
+
+    int bodyEnd = (enSMS && headerEnd >= 0) ? smsBuffer.indexOf('\n', headerEnd + 1) : -1;
+    if (enSMS && bodyEnd > headerEnd) {
+      String mensaje = smsBuffer.substring(headerEnd + 1, bodyEnd);
       mensaje.trim();
 
       if (mensaje.length() > 0) {
