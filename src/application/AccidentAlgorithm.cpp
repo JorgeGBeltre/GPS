@@ -46,24 +46,32 @@ AccidentSample AccidentAlgorithm::evaluate(int16_t ax, int16_t ay, int16_t az,
                                  static_cast<float>(delty) * delty +
                                  static_cast<float>(deltz) * deltz);
 
-  // Moving average (LTA) over the last FILTER_SIZE magnitudes.
-  acc_history[acc_idx % FILTER_SIZE] = rawMag;
-  acc_idx++;
+  // Moving average (LTA) over the existing baseline BEFORE updating history,
+  // excluding high-G spikes so rough-road impacts at high speed never pollute LTA.
+  const int baselineCount = (acc_idx < FILTER_SIZE) ? acc_idx : FILTER_SIZE;
   float avgMag = 0.0f;
-  for (int i = 0; i < FILTER_SIZE; i++)
-    avgMag += acc_history[i];
-  avgMag /= FILTER_SIZE;
+  if (baselineCount > 0) {
+    for (int i = 0; i < baselineCount; i++)
+      avgMag += acc_history[i];
+    avgMag /= static_cast<float>(baselineCount);
+  }
 
   const float STA = rawMag;
-  const float LTA = avgMag > 0 ? avgMag : 1.0f;
+  const float LTA = avgMag > 1.0f ? avgMag : 1.0f;
 
   const bool high_g_impact = (rawMag >= static_cast<float>(sensitivity));
   const bool anomalia_detectada = (STA / LTA) > kStaLtaRatio;
 
+  if (!high_g_impact) {
+    acc_history[acc_idx % FILTER_SIZE] = rawMag;
+    acc_idx++;
+  }
+
   bool validacion_gps = true;
   if (high_g_impact && speedKmph > kHighSpeedKmph) {
-    // High-G at sustained high speed -> likely rough road, not a crash.
+    // High-G at sustained high speed -> likely rough road, not a crash; damp immediate rebound sample.
     validacion_gps = false;
+    vibration = 2;
   }
 
   if (high_g_impact && anomalia_detectada && validacion_gps) {

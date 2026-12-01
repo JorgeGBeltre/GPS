@@ -207,6 +207,33 @@ bool base64DecodeToBuffer(const String &encoded, uint8_t *out, size_t outMax,
       i = 0;
     }
   }
+
+  if (i > 0) {
+    for (int j = i; j < 4; j++)
+      char_array_4[j] = 0;
+
+    for (int j = 0; j < i; j++) {
+      char c = static_cast<char>(char_array_4[j]);
+      char_array_4[j] =
+          (c >= 'A' && c <= 'Z')   ? c - 'A'
+          : (c >= 'a' && c <= 'z') ? c - 'a' + 26
+          : (c >= '0' && c <= '9') ? c - '0' + 52
+          : (c == '+')             ? 62
+                                   : 63;
+    }
+
+    char_array_3[0] =
+        (char_array_4[0] << 2) + ((char_array_4[1] & 0x30) >> 4);
+    char_array_3[1] =
+        ((char_array_4[1] & 0xf) << 4) + ((char_array_4[2] & 0x3c) >> 2);
+    char_array_3[2] = ((char_array_4[2] & 0x3) << 6) + char_array_4[3];
+
+    for (int j = 0; j < (i - 1); j++) {
+      if (outLen < outMax)
+        out[outLen++] = char_array_3[j];
+    }
+  }
+
   return true;
 }
 

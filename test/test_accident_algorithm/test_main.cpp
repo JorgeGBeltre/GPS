@@ -38,15 +38,22 @@ void test_impact_detected_low_speed(void) {
   TEST_ASSERT_FLOAT_WITHIN(1.0f, 3000.0f, s.impact_magnitude);
 }
 
-// The same delta at sustained high speed is rejected (rough-road false pos).
+// The same delta at sustained high speed is rejected (rough-road false pos),
+// and does not pollute the LTA baseline for a subsequent low-speed crash.
 void test_impact_rejected_at_high_speed(void) {
   AccidentAlgorithm algo;
   algo.evaluate(0, 0, GRAVITY_Z, SENS, ANGLE, 60.0f);
   algo.evaluate(0, 0, GRAVITY_Z, SENS, ANGLE, 60.0f);
-  AccidentSample s = algo.evaluate(3000, 0, GRAVITY_Z, SENS, ANGLE, 60.0f);
+  AccidentSample bump = algo.evaluate(3000, 0, GRAVITY_Z, SENS, ANGLE, 60.0f);
 
-  TEST_ASSERT_TRUE(s.evaluated);
-  TEST_ASSERT_FALSE(s.impact_detected);
+  TEST_ASSERT_TRUE(bump.evaluated);
+  TEST_ASSERT_FALSE(bump.impact_detected);
+
+  // Settle back to rest, then experience a real low-speed crash.
+  algo.evaluate(0, 0, GRAVITY_Z, SENS, ANGLE, 15.0f);
+  AccidentSample crash = algo.evaluate(3000, 0, GRAVITY_Z, SENS, ANGLE, 15.0f);
+  TEST_ASSERT_TRUE(crash.evaluated);
+  TEST_ASSERT_TRUE(crash.impact_detected);
 }
 
 // A delta below the sensitivity threshold is not an impact.

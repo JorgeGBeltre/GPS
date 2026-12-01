@@ -152,6 +152,10 @@ void setup() {
   snprintf(chipHex, sizeof(chipHex), "%08X", ESP.getChipId());
   device.chipId = String(chipHex);
 
+  // Activar radio STA antes de configRepo.begin() para garantizar entropía RF hardware en os_get_random()
+  WiFi.mode(WIFI_STA);
+  delay(20);
+
   configRepo.begin();
   pairingButton.init();
   pinMode(BUZZER_PIN, OUTPUT);

@@ -77,10 +77,22 @@ void PubSubClientTransport::mqttCallbackWrapper(char *topic, byte *payload,
   if (topicStr == unlinkTopic) {
     StaticJsonDocument<320> doc;
     if (deserializeJson(doc, message) == DeserializationError::Ok) {
-      const char *proof = doc["unlink_proof"] | "";
+      const char *proof = doc["unlink_proof"] | (doc["proof"] | "");
       const auto &cfg = s_instance->m_config.config();
       if (verifyBearSslUnlinkProof(cfg.device_key,
                                    s_instance->m_chipId.c_str(), proof)) {
+        String ackTopic = "devices/" + s_instance->m_chipId + "/unlink/ack";
+        StaticJsonDocument<192> ackDoc;
+        ackDoc["device_id"] = s_instance->m_chipId;
+        ackDoc["status"] = "UNLINKED";
+        if (doc.containsKey("command_id")) {
+          ackDoc["command_id"] = doc["command_id"];
+        }
+        String ackJson;
+        serializeJson(ackDoc, ackJson);
+        s_instance->mqtt_client.publish(ackTopic.c_str(), ackJson.c_str());
+        s_instance->mqtt_client.loop();
+        delay(80);
         Serial.println("[UNLINK] Comando verificado criptograficamente -> Quick Pairing...");
         if (s_instance->unlinkCallback_) {
           s_instance->unlinkCallback_();
@@ -126,7 +138,8 @@ void PubSubClientTransport::begin(const String &chipId) {
 
   const char *broker =
       (strlen(cfg.mqtt_server) > 0) ? cfg.mqtt_server : MQTT_SERVER;
-  const int port = (cfg.mqtt_port > 0) ? cfg.mqtt_port : MQTT_PORT;
+  const int rawPort = (cfg.mqtt_port > 0) ? cfg.mqtt_port : MQTT_PORT;
+  const int port = (cfg.account_bound && rawPort == 1883) ? 8883 : rawPort;
   if (port == 1883) {
     mqtt_client.setClient(plainClient);
   } else {
@@ -220,7 +233,8 @@ bool PubSubClientTransport::connectMQTT() {
   if (!broker || broker[0] == '\0' || strcmp(broker, MQTT_SERVER) == 0) {
     return false;
   }
-  const int port = (cfg.mqtt_port > 0) ? cfg.mqtt_port : MQTT_PORT;
+  const int rawPort = (cfg.mqtt_port > 0) ? cfg.mqtt_port : MQTT_PORT;
+  const int port = (cfg.account_bound && rawPort == 1883) ? 8883 : rawPort;
   if (port == 1883) {
     mqtt_client.setClient(plainClient);
   } else {

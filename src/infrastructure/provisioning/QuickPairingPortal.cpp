@@ -62,10 +62,13 @@ QuickPairingResult QuickPairingPortal::runQuickPairing(
 
   indicator.show(IndicatorStatus::QuickPairing);
 
+  const bool smartConfigAllowed = !configRepo.config().account_bound;
   WiFi.mode(WIFI_STA);
-  WiFi.disconnect();
-  delay(100);
-  WiFi.beginSmartConfig();
+  if (smartConfigAllowed) {
+    WiFi.disconnect();
+    delay(100);
+    WiFi.beginSmartConfig();
+  }
 
   unsigned long releaseWaitStart = millis();
   while (digitalRead(button.getPin()) == LOW &&
@@ -81,7 +84,7 @@ QuickPairingResult QuickPairingPortal::runQuickPairing(
     indicator.update();
     ESP.wdtFeed();
 
-    if (WiFi.smartConfigDone()) {
+    if (smartConfigAllowed && WiFi.smartConfigDone()) {
       String scSsid = WiFi.SSID();
       String scPass = WiFi.psk();
       if (scSsid.length() > 0) {
@@ -101,18 +104,18 @@ QuickPairingResult QuickPairingPortal::runQuickPairing(
     ButtonEvent ev = button.update();
     if (ev == ButtonEvent::LongPress) {
       Serial.println("[PAIRING] 2a pulsacion larga (5s) -> Conmutando a SoftAP VESIS-<ChipID>...");
-      WiFi.stopSmartConfig();
+      if (smartConfigAllowed) WiFi.stopSmartConfig();
       return QuickPairingResult::SwitchToSoftAp;
     } else if (ev == ButtonEvent::ShortPress) {
       Serial.println("[PAIRING] Pulsacion corta detectada -> Cancelando emparejamiento.");
-      WiFi.stopSmartConfig();
+      if (smartConfigAllowed) WiFi.stopSmartConfig();
       return QuickPairingResult::CancelledByButton;
     }
 
     delay(20);
   }
 
-  WiFi.stopSmartConfig();
+  if (smartConfigAllowed) WiFi.stopSmartConfig();
   return QuickPairingResult::Timeout;
 }
 
@@ -160,10 +163,10 @@ bool QuickPairingPortal::runSoftApPortal(const String &chipId,
     html += F("'><label>Puerto MQTT</label><input name='mqtt_port' type='number' value='");
     html += String(cfg.mqtt_port);
     html += F("'><label>Usuario / API Key MQTT</label><input name='mqtt_user' value='");
-    html += htmlEscape(cfg.mqtt_user);
+    html += cfg.account_bound ? F("") : htmlEscape(cfg.mqtt_user);
     html += F("'><label>Password MQTT</label><input name='mqtt_pass' type='password'>"
               "<label>Telefono de Emergencia</label><input name='phone' value='");
-    html += htmlEscape(cfg.emergency_phone);
+    html += cfg.account_bound ? F("") : htmlEscape(cfg.emergency_phone);
     html += F("'><label>SMS de Emergencia</label><select name='sms_enabled'>");
     html += cfg.sms_enabled ? F("<option value='1' selected>Habilitado</option><option value='0'>Deshabilitado</option>")
                             : F("<option value='1'>Habilitado</option><option value='0' selected>Deshabilitado</option>");
@@ -242,6 +245,13 @@ bool QuickPairingPortal::runSoftApPortal(const String &chipId,
         hasBrokerBundle &&
         (std::strlen(cfg.wifi_ssid) > 0 || WiFi.status() == WL_CONNECTED);
 
+    const bool alreadyBound = cfg.account_bound;
+    if (alreadyBound && hasBrokerBundle) {
+      server.sendHeader("Connection", "close");
+      server.send(403, "application/json", "{\"error\":403,\"msg\":\"already_bound\"}");
+      return;
+    }
+
     if (std::strlen(nextSsid) == 0 && !canAdopt) {
       server.sendHeader("Connection", "close");
       server.send(400, "application/json", "{\"error\":400,\"msg\":\"missing wifi credentials\"}");
@@ -269,54 +279,59 @@ bool QuickPairingPortal::runSoftApPortal(const String &chipId,
       strncpy(cfg.apn_pass, payload["apn_pass"] | "", sizeof(cfg.apn_pass) - 1);
       cfg.apn_pass[sizeof(cfg.apn_pass) - 1] = '\0';
     }
-    if (payload.containsKey("mqtt_server") || payload.containsKey("mqtt_broker") ||
-        payload.containsKey("server") || payload.containsKey("mqttHost") ||
-        payload.containsKey("serverName")) {
-      const char *m = payload["mqtt_server"] |
-                      (payload["mqtt_broker"] |
-                       (payload["mqttHost"] |
-                        (payload["server"] | (payload["serverName"] | ""))));
-      if (std::strlen(m) > 0) {
-        strncpy(cfg.mqtt_server, m, sizeof(cfg.mqtt_server) - 1);
-        cfg.mqtt_server[sizeof(cfg.mqtt_server) - 1] = '\0';
+    if (!alreadyBound) {
+      if (payload.containsKey("mqtt_server") || payload.containsKey("mqtt_broker") ||
+          payload.containsKey("server") || payload.containsKey("mqttHost") ||
+          payload.containsKey("serverName")) {
+        const char *m = payload["mqtt_server"] |
+                        (payload["mqtt_broker"] |
+                         (payload["mqttHost"] |
+                          (payload["server"] | (payload["serverName"] | ""))));
+        if (std::strlen(m) > 0) {
+          strncpy(cfg.mqtt_server, m, sizeof(cfg.mqtt_server) - 1);
+          cfg.mqtt_server[sizeof(cfg.mqtt_server) - 1] = '\0';
+        }
       }
-    }
-    if (payload.containsKey("mqtt_port")) {
-      cfg.mqtt_port = payload["mqtt_port"].as<int>();
-    } else if (payload.containsKey("mqttPort")) {
-      cfg.mqtt_port = payload["mqttPort"].as<int>();
-    } else if (payload.containsKey("port")) {
-      cfg.mqtt_port = payload["port"].as<int>();
-    }
-    if (payload.containsKey("mqtt_user") || payload.containsKey("apikey") ||
-        payload.containsKey("account")) {
-      const char *u =
-          payload["mqtt_user"] | (payload["apikey"] | (payload["account"] | ""));
-      if (std::strlen(u) > 0) {
-        strncpy(cfg.mqtt_user, u, sizeof(cfg.mqtt_user) - 1);
-        cfg.mqtt_user[sizeof(cfg.mqtt_user) - 1] = '\0';
+      if (payload.containsKey("mqtt_port")) {
+        cfg.mqtt_port = payload["mqtt_port"].as<int>();
+      } else if (payload.containsKey("mqttPort")) {
+        cfg.mqtt_port = payload["mqttPort"].as<int>();
+      } else if (payload.containsKey("port")) {
+        cfg.mqtt_port = payload["port"].as<int>();
       }
-    }
-    if (payload.containsKey("mqtt_pass")) {
-      strncpy(cfg.mqtt_pass, payload["mqtt_pass"] | "", sizeof(cfg.mqtt_pass) - 1);
-      cfg.mqtt_pass[sizeof(cfg.mqtt_pass) - 1] = '\0';
-    }
-    if (payload.containsKey("devicekey") || payload.containsKey("device_key")) {
-      const char *dk = payload["devicekey"] | (payload["device_key"] | "");
-      if (std::strlen(dk) > 0) {
-        strncpy(cfg.device_key, dk, sizeof(cfg.device_key) - 1);
-        cfg.device_key[sizeof(cfg.device_key) - 1] = '\0';
+      if (payload.containsKey("mqtt_user") || payload.containsKey("apikey") ||
+          payload.containsKey("account")) {
+        const char *u =
+            payload["mqtt_user"] | (payload["apikey"] | (payload["account"] | ""));
+        if (std::strlen(u) > 0) {
+          strncpy(cfg.mqtt_user, u, sizeof(cfg.mqtt_user) - 1);
+          cfg.mqtt_user[sizeof(cfg.mqtt_user) - 1] = '\0';
+        }
       }
-    }
-    if (payload.containsKey("bind_token") || payload.containsKey("token")) {
-      const char *bt = payload["bind_token"] | (payload["token"] | "");
-      if (std::strlen(bt) > 0) {
-        strncpy(cfg.bind_token, bt, sizeof(cfg.bind_token) - 1);
-        cfg.bind_token[sizeof(cfg.bind_token) - 1] = '\0';
+      if (payload.containsKey("mqtt_pass")) {
+        strncpy(cfg.mqtt_pass, payload["mqtt_pass"] | "", sizeof(cfg.mqtt_pass) - 1);
+        cfg.mqtt_pass[sizeof(cfg.mqtt_pass) - 1] = '\0';
+      }
+      if (payload.containsKey("devicekey") || payload.containsKey("device_key")) {
+        const char *dk = payload["devicekey"] | (payload["device_key"] | "");
+        if (std::strlen(dk) > 0) {
+          strncpy(cfg.device_key, dk, sizeof(cfg.device_key) - 1);
+          cfg.device_key[sizeof(cfg.device_key) - 1] = '\0';
+        }
+      }
+      if (payload.containsKey("bind_token") || payload.containsKey("token")) {
+        const char *bt = payload["bind_token"] | (payload["token"] | "");
+        if (std::strlen(bt) > 0) {
+          strncpy(cfg.bind_token, bt, sizeof(cfg.bind_token) - 1);
+          cfg.bind_token[sizeof(cfg.bind_token) - 1] = '\0';
+        }
       }
     }
     if (hasBrokerBundle) {
       cfg.account_bound = true;
+    }
+    if ((alreadyBound || cfg.account_bound) && cfg.mqtt_port == 1883) {
+      cfg.mqtt_port = 8883;
     }
     if (payload.containsKey("emergency_phone") || payload.containsKey("phone")) {
       const char *ph = payload["emergency_phone"] | (payload["phone"] | "");
@@ -351,6 +366,7 @@ bool QuickPairingPortal::runSoftApPortal(const String &chipId,
 
   server.on("/save", HTTP_POST, [&]() {
     auto &cfg = configRepo.config();
+    const bool alreadyBound = cfg.account_bound;
     if (server.hasArg("ssid") && server.arg("ssid").length() > 0) {
       strncpy(cfg.wifi_ssid, server.arg("ssid").c_str(),
               sizeof(cfg.wifi_ssid) - 1);
@@ -365,23 +381,31 @@ bool QuickPairingPortal::runSoftApPortal(const String &chipId,
       strncpy(cfg.apn, server.arg("apn").c_str(), sizeof(cfg.apn) - 1);
       cfg.apn[sizeof(cfg.apn) - 1] = '\0';
     }
-    if (server.hasArg("mqtt_server") && server.arg("mqtt_server").length() > 0) {
-      strncpy(cfg.mqtt_server, server.arg("mqtt_server").c_str(),
-              sizeof(cfg.mqtt_server) - 1);
-      cfg.mqtt_server[sizeof(cfg.mqtt_server) - 1] = '\0';
+    if (!alreadyBound) {
+      if (server.hasArg("mqtt_server") && server.arg("mqtt_server").length() > 0) {
+        strncpy(cfg.mqtt_server, server.arg("mqtt_server").c_str(),
+                sizeof(cfg.mqtt_server) - 1);
+        cfg.mqtt_server[sizeof(cfg.mqtt_server) - 1] = '\0';
+        cfg.account_bound = true;
+      }
+      if (server.hasArg("mqtt_port") && server.arg("mqtt_port").length() > 0) {
+        int p = server.arg("mqtt_port").toInt();
+        if (p > 0 && p <= 65535) cfg.mqtt_port = p;
+      }
+      if (server.hasArg("mqtt_user") && server.arg("mqtt_user").length() > 0) {
+        strncpy(cfg.mqtt_user, server.arg("mqtt_user").c_str(),
+                sizeof(cfg.mqtt_user) - 1);
+        cfg.mqtt_user[sizeof(cfg.mqtt_user) - 1] = '\0';
+        cfg.account_bound = true;
+      }
+      if (server.hasArg("mqtt_pass") && server.arg("mqtt_pass").length() > 0) {
+        strncpy(cfg.mqtt_pass, server.arg("mqtt_pass").c_str(),
+                sizeof(cfg.mqtt_pass) - 1);
+        cfg.mqtt_pass[sizeof(cfg.mqtt_pass) - 1] = '\0';
+      }
     }
-    if (server.hasArg("mqtt_port") && server.arg("mqtt_port").length() > 0) {
-      cfg.mqtt_port = server.arg("mqtt_port").toInt();
-    }
-    if (server.hasArg("mqtt_user") && server.arg("mqtt_user").length() > 0) {
-      strncpy(cfg.mqtt_user, server.arg("mqtt_user").c_str(),
-              sizeof(cfg.mqtt_user) - 1);
-      cfg.mqtt_user[sizeof(cfg.mqtt_user) - 1] = '\0';
-    }
-    if (server.hasArg("mqtt_pass") && server.arg("mqtt_pass").length() > 0) {
-      strncpy(cfg.mqtt_pass, server.arg("mqtt_pass").c_str(),
-              sizeof(cfg.mqtt_pass) - 1);
-      cfg.mqtt_pass[sizeof(cfg.mqtt_pass) - 1] = '\0';
+    if ((alreadyBound || cfg.account_bound) && cfg.mqtt_port == 1883) {
+      cfg.mqtt_port = 8883;
     }
     if (server.hasArg("phone") && server.arg("phone").length() > 0) {
       strncpy(cfg.emergency_phone, server.arg("phone").c_str(),

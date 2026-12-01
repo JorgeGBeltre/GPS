@@ -130,21 +130,6 @@ String sanitizePhoneE164(const String &raw) {
   return (hasLeadingPlus ? String("+") : String("+")) + digits;
 }
 
-bool phonesMatchAuthorized(const String &senderE164, const String &ownerE164) {
-  if (senderE164.length() < 8 || ownerE164.length() < 8) {
-    return false;
-  }
-  if (senderE164 == ownerE164) {
-    return true;
-  }
-  if (senderE164.length() >= 11 && ownerE164.length() >= 11) {
-    String sTail = senderE164.substring(senderE164.length() - 10);
-    String oTail = ownerE164.substring(ownerE164.length() - 10);
-    return sTail == oTail;
-  }
-  return false;
-}
-
 bool constantTimeEquals(const String &a, const String &b) {
   if (a.length() == 0 || a.length() != b.length()) {
     return false;
@@ -154,6 +139,13 @@ bool constantTimeEquals(const String &a, const String &b) {
     diff |= static_cast<uint8_t>(a[i] ^ b[i]);
   }
   return diff == 0;
+}
+
+bool phonesMatchAuthorized(const String &senderE164, const String &ownerE164) {
+  if (senderE164.length() < 10 || ownerE164.length() < 10) {
+    return false;
+  }
+  return constantTimeEquals(senderE164, ownerE164);
 }
 } // namespace
 
@@ -428,6 +420,15 @@ void Sim800lAlertSender::processReceivedSms() {
       mensaje.trim();
 
       if (mensaje.length() > 0) {
+        if (!m_config.config().sms_enabled) {
+          LOG_WARN("SMS ignorado: comandos/alertas SMS deshabilitados en configuracion");
+          smsBuffer = "";
+          enSMS = false;
+          currentNumber = "";
+          currentDate = "";
+          return;
+        }
+
         const unsigned long nowMs = millis();
         if (smsAuthFailCount >= SMS_MAX_AUTH_ATTEMPTS) {
           if (nowMs - smsLockoutStart < SMS_LOCKOUT_TIME) {
@@ -461,10 +462,17 @@ void Sim800lAlertSender::processReceivedSms() {
             providedCode.length() > 0 &&
             constantTimeEquals(providedCode, currentAuthCode);
 
-        if (senderE164.length() >= 8 && (authorizedByOwner || authorizedByPin)) {
+        if (senderE164.length() >= 10 && authorizedByPin) {
           smsAuthFailCount = 0;
           if (commandCallback) {
             commandCallback(senderE164, normalizedCmd);
+          }
+        } else if (providedCode.length() == 0 && authorizedByOwner &&
+                   normalizedCmd == "STATUS") {
+          // Si no se incluye PIN, responder estrictamente a ownerE164 y nunca
+          // reiniciar smsAuthFailCount (evita bypass de lockout y exfiltración por TP-OA falsificado).
+          if (commandCallback) {
+            commandCallback(ownerE164, normalizedCmd);
           }
         } else {
           smsAuthFailCount++;
