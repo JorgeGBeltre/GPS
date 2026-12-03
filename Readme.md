@@ -705,7 +705,12 @@ For issues and questions:
 
 ## Backend Implementation
 
-To use MQTTOTA in your project, you'll need an MQTT server to manage OTA updates. You can implement your own backend using our reference repository:
+To use MQTTOTA in your project, you'll need an MQTT server to manage telemetry, accident alerts, and OTA updates. You can deploy the unified full-stack VESIS IoT Platform or implement your own backend using our reference repositories:
+
+**Unified Full-Stack IoT Platform & Embedded MQTT Broker (Recommended)**
+- **Backend & Embedded Broker (`IoT.Api`):** [github.com/JorgeGBeltre/IoT.Api](https://github.com/JorgeGBeltre/IoT.Api) — .NET 8 Clean Architecture backend with an in-process MQTT 3.1.1 / 5.0 broker (`:1883` / `:8883` BearSSL TLS), native `GpsTrackerProfile` ingestion (`telemetry/<ChipID>/gps`, `telemetry/<ChipID>/accidents`, SIM800L LBS fallback, retained LWT `status/<ChipID>`), remote command dispatch, and chunked `MQTTOTA` firmware delivery.
+- **Web Fleet Console (`IoT.Front`):** [github.com/JorgeGBeltre/IoT.Front](https://github.com/JorgeGBeltre/IoT.Front) — React 18 + TypeScript console for SoftAP/serial onboarding, live PostGIS fleet maps, crash/rollover alerts, and OTA rollouts.
+- **Mobile Application (`IoT.App`):** [github.com/JorgeGBeltre/IoT.App](https://github.com/JorgeGBeltre/IoT.App) — Flutter 3 (`Android` / `iOS`) app supporting SoftAP (`GPS-ESP8266-<ChipID>`) onboarding, real-time SignalR alerts, and interactive fleet maps.
 
 **MQTT Broker for OTA Updates**
 - **Repository:** [github.com/Ruben890/Mqtt-Broker](https://github.com/Ruben890/Mqtt-Broker)
@@ -741,6 +746,7 @@ The backend provides a scalable architecture for managing multiple devices simul
 ## Broker Compatibility
 
 Tested with:
+- **[IoT.Api Embedded MQTT 3.1.1 / 5.0 Broker](https://github.com/JorgeGBeltre/IoT.Api)** (`MQTTnet.Server` `:1883` / `:8883` TLS with per-device `ApiKey` authentication, topic ACLs, and native `MQTTOTA` support)
 - [Mosquitto](https://mosquitto.org/) 2.0+
 - [EMQX](https://www.emqx.com/) 5.0+
 - [HiveMQ Cloud](https://www.hivemq.com/)
